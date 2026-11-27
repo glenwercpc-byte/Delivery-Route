@@ -688,6 +688,105 @@
   }
   #toast.show{opacity:1; transform:translateX(-50%) translateY(0);}
 
+  /* ---------- Load orders from the order sheet ---------- */
+  .load-orders-row{
+    display:flex;
+    gap:8px;
+    align-items:center;
+    margin-bottom:12px;
+  }
+  .load-orders-row input[type="date"]{
+    flex:1;
+    min-width:0;
+    padding:9px 10px;
+    border-radius:var(--r-md);
+    border:1.5px solid var(--border);
+    font:inherit;
+    font-size:14px;
+    background:#fff;
+    color:var(--ink);
+  }
+  .load-orders-row .btn-chip{padding:9px 12px; font-size:13px;}
+  .load-orders-row .btn-chip:disabled{opacity:.6; cursor:wait;}
+  .stop-recipient{
+    font-size:12px;
+    font-weight:700;
+    color:var(--bloom-dark);
+    padding:9px 12px 0;
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+  }
+  .stop-recipient + .stop-readonly-addr{padding-top:2px;}
+  .stage-order{
+    margin-top:12px;
+    padding-top:12px;
+    border-top:1px dashed rgba(255,255,255,0.25);
+    font-size:14px;
+    color:rgba(255,255,255,0.85);
+    line-height:1.5;
+  }
+  .stage-order strong{color:#fff;}
+
+  /* ---------- Delivery text sheet ---------- */
+  .dt-backdrop{
+    position:fixed;
+    inset:0;
+    background:rgba(20,39,32,0.45);
+    z-index:60;
+    display:none;
+    align-items:flex-end;
+    justify-content:center;
+  }
+  .dt-backdrop.open{display:flex;}
+  .dt-sheet{
+    width:100%;
+    max-width:520px;
+    background:var(--card);
+    border-radius:var(--r-lg) var(--r-lg) 0 0;
+    padding:22px 18px calc(18px + var(--safe-bottom));
+    box-shadow:var(--shadow-lg);
+  }
+  .dt-sheet .check{font-size:28px; text-align:center;}
+  .dt-sheet h3{
+    font-family:var(--font-display);
+    font-size:19px;
+    color:var(--forest-dark);
+    text-align:center;
+    margin:4px 0 4px;
+  }
+  .dt-sheet .dt-sub{
+    font-size:13px;
+    color:var(--ink-soft);
+    text-align:center;
+    margin-bottom:16px;
+    line-height:1.5;
+  }
+  .dt-sheet .dt-question{
+    font-weight:700;
+    font-size:15px;
+    text-align:center;
+    margin-bottom:12px;
+    color:var(--ink);
+  }
+  .dt-sheet .dt-preview{
+    display:block;
+    max-width:100%;
+    max-height:180px;
+    margin:0 auto 14px;
+    border-radius:12px;
+    object-fit:cover;
+  }
+  .dt-sheet .dt-status{
+    font-size:13px;
+    text-align:center;
+    color:var(--ink-soft);
+    margin-bottom:12px;
+  }
+  .dt-sheet .dt-status.err{color:var(--bloom-dark); font-weight:600;}
+  .dt-sheet .dt-actions{display:flex; flex-direction:column; gap:10px;}
+  .dt-sheet .confirm-row button{padding:14px 8px; font-size:15px;}
+
   ::selection{background:var(--sage);}
 </style>
 </head>
@@ -726,6 +825,10 @@
             <button class="btn-chip" id="btn-save-route" type="button">💾 Save</button>
             <button class="btn-chip" id="btn-delete-route" type="button">🗑️ Delete</button>
           </div>
+        </div>
+        <div class="load-orders-row">
+          <input type="date" id="load-orders-date" aria-label="Delivery date">
+          <button class="btn-chip" id="btn-load-orders" type="button">📋 Load orders</button>
         </div>
         <div class="saved-routes-row">
           <select id="saved-routes-select">
@@ -822,6 +925,7 @@
             <div class="k">Est. finish</div>
           </div>
         </div>
+        <div class="stage-order" id="stage-order" hidden></div>
       </div>
 
       <button class="btn-text" id="btn-reopen-nav" style="margin-top:-6px;">🧭 Reopen navigation for this stop</button>
@@ -871,6 +975,39 @@
 
 <div id="toast"></div>
 
+<!-- Delivery text sheet (shown after "Arrived" for stops loaded from the order sheet) -->
+<div class="dt-backdrop" id="dt-backdrop">
+  <div class="dt-sheet" role="dialog" aria-modal="true" aria-labelledby="dt-title">
+    <div class="check">✅</div>
+    <h3 id="dt-title">Delivered</h3>
+    <div class="dt-sub" id="dt-sub"></div>
+
+    <!-- step 1: ask about photo -->
+    <div id="dt-step-ask">
+      <div class="dt-question">Attach a photo of the arrangement?</div>
+      <div class="confirm-row">
+        <button class="btn-primary" id="dt-yes" type="button">📷 Yes</button>
+        <button class="btn-secondary" id="dt-no" type="button">No, send text</button>
+      </div>
+      <button class="btn-text" id="dt-skip" type="button" style="margin-top:8px;">Skip text · next stop</button>
+    </div>
+
+    <!-- step 2: photo chosen / uploading / ready -->
+    <div id="dt-step-send" hidden>
+      <img class="dt-preview" id="dt-preview" alt="" hidden>
+      <div class="dt-status" id="dt-status"></div>
+      <div class="dt-actions">
+        <button class="btn-primary" id="dt-open-sms" type="button" hidden>💬 Open Messages</button>
+        <button class="btn-secondary" id="dt-retry" type="button" hidden>Choose another photo</button>
+        <button class="btn-secondary" id="dt-nophoto" type="button" hidden>Send without photo</button>
+        <button class="btn-primary" id="dt-next" type="button" hidden>➡️ Next stop</button>
+      </div>
+    </div>
+
+    <input type="file" id="dt-file" accept="image/*" hidden>
+  </div>
+</div>
+
 <script>
 /* ============================================================
    Blossom Route — delivery routing PWA
@@ -880,6 +1017,17 @@
    Geocoding API, Places API (New).
    ============================================================ */
 window.GOOGLE_MAPS_API_KEY = "AIzaSyAjSeM4w7NeCorvDOdzAzmzzms7Db7qNa4";
+
+/* ---------------- Order sheet + delivery text ----------------
+   ORDERS_API_URL is the same Apps Script web app the order app
+   (glenwer.github.io/florist-management) saves orders to. It needs the
+   DeliveryApi.gs functions (getDeliveries / uploadDeliveryPhoto) added.
+   The secret key is asked for once on each phone and kept on that phone. */
+const ORDERS_API_URL = "https://script.google.com/macros/s/AKfycbynV7cON78iPLTUTYG663QTiDzKaI-QtPq5Dj2RmeSFtMGin-wO13v6xJOqdw4B10ZR/exec";
+const ORDERS_API_KEY_STORAGE = "blossomRoute.ordersApiKey";
+const REVIEW_URL = "https://g.page/r/CcI8Ra7QSLWpEAE/review";
+const SHOP_NAME = "Glenview Florist";
+const SHOP_PHONE = "(847) 998-0717";
 
 /* ---------------- App state ---------------- */
 const DOOR_SECONDS = 180; // average 3 minutes at each door
@@ -1128,6 +1276,14 @@ function addStopRow(prefill){
     // Loaded from a saved route — show as read-only text (no re-search needed).
     entry.data = prefill;
     status.classList.add('ok');
+    if (prefill.order){
+      // Loaded from the order sheet — show who it's for above the address.
+      const who = document.createElement('div');
+      who.className = 'stop-recipient';
+      who.textContent = '🌸 ' + (prefill.order.recipientName || 'Recipient') +
+        (prefill.order.product ? ' · ' + prefill.order.product : '');
+      slot.appendChild(who);
+    }
     const readOnlyEl = document.createElement('div');
     readOnlyEl.className = 'stop-readonly-addr';
     readOnlyEl.textContent = shortAddress(prefill.address);
@@ -1387,8 +1543,310 @@ function loadRouteIntoSetup(id){
   validateSetup();
 }
 
+/* ---------------- Load today's orders from the order sheet ---------------- */
+function localDateStr(d){
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function getOrdersApiKey(forcePrompt){
+  let key = '';
+  try{ key = localStorage.getItem(ORDERS_API_KEY_STORAGE) || ''; }catch(e){ /* ignore */ }
+  if (!key || forcePrompt){
+    const entered = prompt('Enter the Blossom Route key (from the order Apps Script — setupDeliveryApiKey log):', '');
+    if (!entered) return '';
+    key = entered.trim();
+    try{ localStorage.setItem(ORDERS_API_KEY_STORAGE, key); }catch(e){ /* ignore */ }
+  }
+  return key;
+}
+
+function forgetOrdersApiKey(){
+  try{ localStorage.removeItem(ORDERS_API_KEY_STORAGE); }catch(e){ /* ignore */ }
+}
+
+function geocodeAddress(address){
+  return new Promise(resolve => {
+    geocoder.geocode({ address, region: 'us' }, (results, status) => {
+      if (status === 'OK' && results && results[0]){
+        const r = results[0];
+        resolve({ address: r.formatted_address, lat: r.geometry.location.lat(), lng: r.geometry.location.lng() });
+      } else {
+        resolve(null);
+      }
+    });
+  });
+}
+
+async function loadOrdersForDate(){
+  const dateEl = document.getElementById('load-orders-date');
+  const date = dateEl.value || localDateStr(new Date());
+  const key = getOrdersApiKey(false);
+  if (!key) return;
+
+  const btn = document.getElementById('btn-load-orders');
+  btn.disabled = true;
+  btn.textContent = 'Loading…';
+  try{
+    const url = `${ORDERS_API_URL}?action=getDeliveries&date=${encodeURIComponent(date)}&key=${encodeURIComponent(key)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+
+    if (data.result !== 'success'){
+      if (data.message === 'invalid key'){
+        forgetOrdersApiKey();
+        showToast('That key didn\'t work — tap Load orders and enter it again.');
+      } else {
+        showToast('Couldn\'t load orders: ' + (data.message || 'unknown error'));
+      }
+      return;
+    }
+
+    const deliveries = data.deliveries || [];
+    if (deliveries.length === 0){
+      showToast(`No deliveries found for ${date}.`);
+      return;
+    }
+
+    // Skip orders that are already in the list (same sheet row).
+    const existingRows = new Set(
+      [...stopFields.values()].filter(f => f.data && f.data.order).map(f => f.data.order.row)
+    );
+    const fresh = deliveries.filter(d => !existingRows.has(d.row));
+    if (fresh.length === 0){
+      showToast('These orders are already in the list.');
+      return;
+    }
+
+    // Loaded orders always start a new (unsaved) route.
+    document.getElementById('saved-routes-select').value = '';
+
+    let added = 0;
+    const notFound = [];
+    for (const d of fresh){
+      const geo = await geocodeAddress(d.recipientAddress);
+      if (!geo){ notFound.push(d.recipientName || d.recipientAddress); continue; }
+      addStopRow({ ...geo, order: d });
+      added++;
+    }
+    validateSetup();
+
+    let msg = `Loaded ${added} deliver${added === 1 ? 'y' : 'ies'} for ${date}.`;
+    if (notFound.length) msg += ` Couldn't find the address for: ${notFound.join(', ')} — please add by hand.`;
+    showToast(msg);
+  }catch(err){
+    console.error(err);
+    showToast('Couldn\'t reach the order sheet. Check the connection and try again.');
+  }finally{
+    btn.disabled = false;
+    btn.textContent = '📋 Load orders';
+  }
+}
+
+/* ---------------- Delivery text (after "Arrived") ---------------- */
+const dt = { stop: null, arrivedAt: null, photoUrl: null, busy: false };
+
+function isIOS(){
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+function smsNumber(phone){
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 10) return '+1' + digits;
+  if (digits.length === 11 && digits[0] === '1') return '+' + digits;
+  return digits;
+}
+
+function firstName(full){
+  const s = String(full || '').trim();
+  return s ? s.split(/\s+/)[0] : '';
+}
+
+function buildDeliveryText(order, arrivedAt, photoUrl){
+  const time = formatClock(new Date(arrivedAt));
+  const hi = firstName(order.customerName) ? `Hi ${firstName(order.customerName)}, ` : 'Hi, ';
+  const forWhom = order.recipientName ? ` for ${order.recipientName}` : '';
+  const lines = [
+    `${hi}your flowers${forWhom} were delivered at ${time}. 🌸`,
+  ];
+  if (photoUrl) lines.push(`Here's a photo: ${photoUrl}`);
+  lines.push(`If you were happy with them, a quick Google review means so much to our small family shop: ${REVIEW_URL}`);
+  lines.push(`Thank you! – ${SHOP_NAME} ${SHOP_PHONE}`);
+  return lines.join('\n\n');
+}
+
+function smsHref(order, arrivedAt, photoUrl){
+  const body = encodeURIComponent(buildDeliveryText(order, arrivedAt, photoUrl));
+  const num = smsNumber(order.customerPhone);
+  // iOS Messages reads "&body=", Android reads "?body=".
+  return isIOS() ? `sms:${num}&body=${body}` : `sms:${num}?body=${body}`;
+}
+
+function dtShow(id, show){
+  document.getElementById(id).hidden = !show;
+}
+
+function openDeliveryTextSheet(stop, arrivedAt){
+  dt.stop = stop;
+  dt.arrivedAt = arrivedAt;
+  dt.photoUrl = null;
+  dt.busy = false;
+
+  const o = stop.order;
+  document.getElementById('dt-title').textContent =
+    `Delivered${o.recipientName ? ' to ' + o.recipientName : ''}`;
+  const d10 = smsNumber(o.customerPhone).replace(/^\+1/, '');
+  const prettyPhone = d10.length === 10 ? `(${d10.slice(0,3)}) ${d10.slice(3,6)}-${d10.slice(6)}` : o.customerPhone;
+  document.getElementById('dt-sub').textContent =
+    `Text ${o.customerName || 'the customer'} · ${prettyPhone}`;
+
+  dtShow('dt-step-ask', true);
+  dtShow('dt-step-send', false);
+  ['dt-open-sms', 'dt-retry', 'dt-nophoto', 'dt-next'].forEach(id => dtShow(id, false));
+  const prev = document.getElementById('dt-preview');
+  prev.hidden = true;
+  prev.removeAttribute('src');
+  document.getElementById('dt-status').textContent = '';
+  document.getElementById('dt-status').classList.remove('err');
+  document.getElementById('dt-file').value = '';
+
+  document.getElementById('dt-backdrop').classList.add('open');
+}
+
+function closeDeliveryTextSheet(){
+  document.getElementById('dt-backdrop').classList.remove('open');
+  dt.stop = null;
+}
+
+function dtGoToSendStep(){
+  dtShow('dt-step-ask', false);
+  dtShow('dt-step-send', true);
+}
+
+function dtReadyToSend(statusText){
+  const st = document.getElementById('dt-status');
+  st.textContent = statusText;
+  st.classList.remove('err');
+  dtShow('dt-open-sms', true);
+  dtShow('dt-retry', false);
+  dtShow('dt-nophoto', false);
+  dtShow('dt-next', false);
+}
+
+function dtOpenMessages(){
+  if (!dt.stop) return;
+  window.location.href = smsHref(dt.stop.order, dt.arrivedAt, dt.photoUrl);
+  const arrival = state.arrivals.find(a => a.index === state.currentIndex);
+  if (arrival) arrival.texted = true;
+  // When the driver comes back to the app, the next step is waiting.
+  document.getElementById('dt-status').textContent = 'Sent? Tap Next stop to continue.';
+  dtShow('dt-open-sms', true);
+  document.getElementById('dt-open-sms').textContent = '💬 Open Messages again';
+  dtShow('dt-next', true);
+}
+
+function dtNoPhoto(){
+  dt.photoUrl = null;
+  dtGoToSendStep();
+  document.getElementById('dt-preview').hidden = true;
+  document.getElementById('dt-open-sms').textContent = '💬 Open Messages';
+  dtReadyToSend('Text is ready — tap to open Messages, then tap Send.');
+}
+
+// Shrink big phone photos before upload (keeps texts fast and Drive tidy).
+function resizeImageToJpegBase64(file, maxSide = 1280, quality = 0.8){
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.round(img.naturalWidth * scale);
+      const h = Math.round(img.naturalHeight * scale);
+      const canvas = document.createElement('canvas');
+      canvas.width = w; canvas.height = h;
+      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(url);
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      resolve({ dataUrl, base64: dataUrl.split(',')[1] });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image')); };
+    img.src = url;
+  });
+}
+
+async function dtPhotoChosen(file){
+  if (!file || !dt.stop || dt.busy) return;
+  dt.busy = true;
+  dtGoToSendStep();
+  ['dt-open-sms', 'dt-retry', 'dt-nophoto', 'dt-next'].forEach(id => dtShow(id, false));
+  const st = document.getElementById('dt-status');
+  st.classList.remove('err');
+  st.textContent = 'Uploading photo…';
+
+  try{
+    const { dataUrl, base64 } = await resizeImageToJpegBase64(file);
+    const prev = document.getElementById('dt-preview');
+    prev.src = dataUrl;
+    prev.hidden = false;
+
+    const key = getOrdersApiKey(false);
+    if (!key) throw new Error('No key');
+    const o = dt.stop.order;
+    const res = await fetch(ORDERS_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight Apps Script can't answer
+      body: JSON.stringify({
+        action: 'uploadDeliveryPhoto',
+        key,
+        filename: (o.recipientName || 'delivery') + '_row' + (o.row || ''),
+        mimeType: 'image/jpeg',
+        data: base64,
+      }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (data.result !== 'success' || !data.url){
+      if (data.message === 'invalid key') forgetOrdersApiKey();
+      throw new Error(data.message || 'Upload failed');
+    }
+    dt.photoUrl = data.url;
+    document.getElementById('dt-open-sms').textContent = '💬 Open Messages';
+    dtReadyToSend('Photo added ✓ — tap to open Messages, then tap Send.');
+  }catch(err){
+    console.error(err);
+    st.textContent = 'Couldn\'t upload the photo. Try another photo or send the text without it.';
+    st.classList.add('err');
+    dtShow('dt-retry', true);
+    dtShow('dt-nophoto', true);
+  }finally{
+    dt.busy = false;
+  }
+}
+
+function dtNextStop(){
+  closeDeliveryTextSheet();
+  advanceStop(); // opens navigation for the next stop (this tap counts as the user gesture)
+}
+
+function wireDeliveryTextEvents(){
+  const fileEl = document.getElementById('dt-file');
+  document.getElementById('dt-yes').addEventListener('click', () => fileEl.click());
+  document.getElementById('dt-retry').addEventListener('click', () => { fileEl.value = ''; fileEl.click(); });
+  fileEl.addEventListener('change', () => dtPhotoChosen(fileEl.files && fileEl.files[0]));
+  document.getElementById('dt-no').addEventListener('click', dtNoPhoto);
+  document.getElementById('dt-nophoto').addEventListener('click', dtNoPhoto);
+  document.getElementById('dt-open-sms').addEventListener('click', dtOpenMessages);
+  document.getElementById('dt-next').addEventListener('click', dtNextStop);
+  document.getElementById('dt-skip').addEventListener('click', dtNextStop);
+}
+
 function wireStaticEvents(){
   document.getElementById('btn-add-stop').addEventListener('click', () => addStopRow());
+  document.getElementById('load-orders-date').value = localDateStr(new Date());
+  document.getElementById('btn-load-orders').addEventListener('click', loadOrdersForDate);
+  wireDeliveryTextEvents();
   document.getElementById('btn-voice-toggle').addEventListener('click', toggleVoiceInput);
 
   document.getElementById('btn-save-route').addEventListener('click', saveCurrentRoute);
@@ -1794,6 +2252,22 @@ function renderActive(){
     destPoint = stop;
   }
 
+  // Order details for stops loaded from the order sheet
+  const orderEl = document.getElementById('stage-order');
+  const o = isReturnStage ? null : (state.order[i] && state.order[i].order);
+  if (o){
+    const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    const parts = [];
+    if (o.recipientName) parts.push(`For <strong>${esc(o.recipientName)}</strong>${o.recipientPhone ? ' · ' + esc(o.recipientPhone) : ''}`);
+    if (o.product) parts.push(esc(o.product));
+    if (o.notes) parts.push('📝 ' + esc(o.notes));
+    orderEl.innerHTML = parts.join('<br>');
+    orderEl.hidden = parts.length === 0;
+  } else {
+    orderEl.hidden = true;
+    orderEl.innerHTML = '';
+  }
+
   updateActiveMap(destPoint, document.getElementById('stage-address').textContent);
 
   // upcoming timeline (remaining stops, current highlighted)
@@ -1886,10 +2360,19 @@ function onArrived(){
   const isReturnStage = state.routeType === 'roundtrip' && i === n;
   const label = isReturnStage ? shortAddress(state.start.address) : shortAddress(state.order[i].address);
 
+  const now = Date.now();
   if (isReturnStage){
-    state.returnArrivalAt = Date.now();
+    state.returnArrivalAt = now;
   } else {
-    state.arrivals.push({ index: i, at: Date.now() });
+    state.arrivals.push({ index: i, at: now });
+  }
+
+  // Stops loaded from the order sheet: offer the delivery text first.
+  // "Next stop" in that sheet then advances (and opens navigation).
+  const stop = isReturnStage ? null : state.order[i];
+  if (stop && stop.order && smsNumber(stop.order.customerPhone).length >= 10){
+    openDeliveryTextSheet(stop, now);
+    return;
   }
 
   showToast(isReturnStage ? `Back at ${label}. Nice work today!` : `Arrived at ${label}`);
@@ -1961,6 +2444,7 @@ function finishTrip(){
           <span class="addr">${shortAddress(stop.address)}</span>
           <span class="eta">${arrival ? formatClock(new Date(arrival.at)) : '—'}</span>
         </div>
+        ${stop.order ? `<div class="leg-meta">${arrival && arrival.texted ? '💬 Text opened for ' : '🌸 '}${String(stop.order.customerName || stop.order.recipientName || '').replace(/[&<>"]/g, '')}</div>` : ''}
       </div>
     `;
     tl.appendChild(li);
