@@ -1,4 +1,4 @@
-const CACHE_NAME = 'blossom-route-v25';
+const CACHE_NAME = 'blossom-route-v26';
 const APP_SHELL = [
   './index.html',
   './manifest.json',

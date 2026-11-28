@@ -1659,6 +1659,36 @@ async function loadOrdersForDate(){
   }
 }
 
+/* ---------------- Mark the order delivered in the sheet (on "Arrived") ---------------- */
+async function markDeliveredInSheet(order, at){
+  const who = order.recipientName || 'this order';
+  if (!order.key){
+    // Stops loaded before this update have no order key — reload orders to link them.
+    showToast(`Couldn't mark ${who} delivered in the sheet — reload orders, or tap Confirm in the order app.`);
+    return;
+  }
+  let key = '';
+  try{ key = localStorage.getItem(ORDERS_API_KEY_STORAGE) || ''; }catch(e){ /* ignore */ }
+  if (!key) return;
+  try{
+    const res = await fetch(ORDERS_API_URL, {
+      method: 'POST',
+      keepalive: true, // still goes through if the driver switches to Messages right away
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight
+      body: JSON.stringify({ action: 'markDelivered', key, orderKey: order.key, at }),
+    });
+    const data = await res.json();
+    if (data.result !== 'success'){
+      if (data.message === 'invalid key') forgetOrdersApiKey();
+      throw new Error(data.message || 'failed');
+    }
+    order.deliveredMarked = true;
+  }catch(err){
+    console.error('markDelivered', err);
+    showToast(`Couldn't mark ${who} delivered in the sheet — tap Confirm in the order app.`);
+  }
+}
+
 /* ---------------- Delivery text (after "Arrived") ---------------- */
 const dt = { stop: null, arrivedAt: null, photoUrl: null, busy: false };
 
@@ -2385,6 +2415,8 @@ function onArrived(){
   // Stops loaded from the order sheet: offer the delivery text first.
   // "Next stop" in that sheet then advances (and opens navigation).
   const stop = isReturnStage ? null : state.order[i];
+  // Write "Delivered : hh:mm AM/PM" into the order sheet → the order app's alert clears itself.
+  if (stop && stop.order) markDeliveredInSheet(stop.order, now);
   if (stop && stop.order && smsNumber(stop.order.customerPhone).length >= 10){
     openDeliveryTextSheet(stop, now);
     return;
