@@ -353,6 +353,10 @@
     cursor:pointer;
   }
   .btn-secondary:active{transform:scale(0.98);}
+  .timeline li.pickable{cursor:pointer;}
+  .timeline li.pickable .content{background:rgba(232,84,107,.08); border-radius:10px; padding-left:8px; padding-right:8px;}
+  .timeline li.pickable .content::after{content:"Start here ›"; font-size:11.5px; font-weight:700; color:var(--bloom-dark);}
+  .pick-hint{background:rgba(232,84,107,.1); color:var(--bloom-dark); font-size:13px; font-weight:600; padding:8px 12px; border-radius:10px; margin:0 0 10px;}
   .btn-text{
     width:100%;
     padding:10px;
@@ -904,12 +908,14 @@
 
       <div class="card">
         <h2 class="section-title">Optimized order</h2>
+        <div class="pick-hint" id="ov-pick-hint" hidden>Tap the delivery you want to do first — the route will be rebuilt from there.</div>
         <ul class="timeline" id="ov-timeline"></ul>
       </div>
 
       <div class="spacer"></div>
       <div class="bottom-actions">
         <button class="btn-primary" id="btn-start-deliveries">Start deliveries</button>
+        <button class="btn-text" id="btn-change-first">Change delivery</button>
         <button class="btn-text" id="btn-back-setup">Edit stops</button>
       </div>
     </section>
@@ -1060,6 +1066,7 @@ const state = {
   returnArrivalAt: null, // timestamp when back at start (roundtrip only)
   awaitingNextConfirm: false,
   mapMarkers: [],        // custom numbered pins currently on the map
+  pickMode: false,       // overview: tap a stop to make it the first delivery
 };
 
 let map, directionsRenderer, directionsService, geocoder;
@@ -1739,6 +1746,10 @@ function openDeliveryTextSheet(stop, arrivedAt){
   dt.photoUrl = null;
   dt.busy = false;
 
+  const nextHere = nextIsSameSpot();
+  document.getElementById('dt-next').textContent = nextHere ? '➡️ Next delivery here' : '➡️ Next stop';
+  document.getElementById('dt-skip').textContent = nextHere ? 'Skip text · next delivery here' : 'Skip text · next stop';
+
   const o = stop.order;
   document.getElementById('dt-title').textContent =
     `Delivered${o.recipientName ? ' to ' + o.recipientName : ''}`;
@@ -1786,7 +1797,7 @@ function dtOpenMessages(){
   const arrival = state.arrivals.find(a => a.index === state.currentIndex);
   if (arrival) arrival.texted = true;
   // When the driver comes back to the app, the next step is waiting.
-  document.getElementById('dt-status').textContent = 'Sent? Tap Next stop to continue.';
+  document.getElementById('dt-status').textContent = nextIsSameSpot() ? 'Sent? Tap Next delivery here to continue.' : 'Sent? Tap Next stop to continue.';
   dtShow('dt-open-sms', true);
   document.getElementById('dt-open-sms').textContent = '💬 Open Messages again';
   dtShow('dt-next', true);
@@ -1916,7 +1927,8 @@ function wireStaticEvents(){
   });
 
   document.getElementById('btn-build-route').addEventListener('click', calculateRoute);
-  document.getElementById('btn-back-setup').addEventListener('click', () => showScreen('screen-setup'));
+  document.getElementById('btn-back-setup').addEventListener('click', () => { state.pickMode = false; showScreen('screen-setup'); });
+  document.getElementById('btn-change-first').addEventListener('click', togglePickMode);
   document.getElementById('btn-start-deliveries').addEventListener('click', startDeliveries);
   document.getElementById('btn-reopen-nav').addEventListener('click', navigateToCurrentStop);
   document.getElementById('btn-arrived-float').addEventListener('click', onArrived);
@@ -1967,6 +1979,39 @@ function haversineMeters(a, b){
   return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
+/* ---------------- Same-address helpers ----------------
+   Orders going to the same building share one stop on the map. They are kept
+   back to back in the route, and navigation is only opened once. */
+function spotKey(p){ return p.lat.toFixed(4) + ',' + p.lng.toFixed(4); }
+function sameSpot(a, b){ return !!a && !!b && spotKey(a) === spotKey(b); }
+function nextIsSameSpot(){
+  const i = state.currentIndex;
+  return i + 1 < state.order.length && sameSpot(state.order[i], state.order[i + 1]);
+}
+function groupBySpot(stops){
+  const map = new Map();
+  stops.forEach(s => {
+    const k = spotKey(s);
+    if (!map.has(k)) map.set(k, { rep: s, members: [] });
+    map.get(k).members.push(s);
+  });
+  return [...map.values()];
+}
+function routeP(request){
+  return new Promise(resolve => directionsService.route(request, (result, status) => resolve({ result, status })));
+}
+async function sortByDrivingTime(from, stops){
+  try{
+    const elements = await getDrivingDurationsFromStart(from, stops);
+    return stops
+      .map((s, idx) => ({ s, sec: elements[idx] && elements[idx].status === 'OK' ? elements[idx].duration.value : Infinity }))
+      .sort((a, b) => a.sec - b.sec)
+      .map(w => w.s);
+  }catch(e){
+    return [...stops].sort((a, b) => haversineMeters(from, a) - haversineMeters(from, b));
+  }
+}
+
 function getDrivingDurationsFromStart(start, stops){
   return new Promise((resolve, reject) => {
     const service = new google.maps.DistanceMatrixService();
@@ -1985,88 +2030,141 @@ function getDrivingDurationsFromStart(start, stops){
   });
 }
 
-async function calculateRoute(){
+async function calculateRoute(opts = {}){
   const validStops = [...stopFields.values()].filter(f => f.data).map(f => f.data);
   if (!startFieldData || validStops.length === 0) return;
+  const fromOverview = !!opts.firstStop;
 
   stopVoiceInput();
 
   const buildBtn = document.getElementById('btn-build-route');
   buildBtn.disabled = true;
   buildBtn.textContent = 'Optimizing…';
+  if (fromOverview) showToast('Rebuilding the route…');
+
+  const done = () => { buildBtn.disabled = false; buildBtn.textContent = 'Optimize route'; };
+  const fail = (status) => {
+    done();
+    if (fromOverview){ showToast(`Couldn't rebuild the route (${status}). Try again.`); return; }
+    const el = document.getElementById('setup-error');
+    el.innerHTML = `<div class="error-banner">Couldn't calculate a route (${status}). Double-check that all addresses are valid and try again.</div>`;
+  };
 
   const isRoundtrip = state.routeType === 'roundtrip';
-  let request;
-  let sortedStopsForOneway = null;
+  const startPt = { lat: startFieldData.lat, lng: startFieldData.lng };
 
-  if (isRoundtrip){
-    request = {
-      origin: { lat: startFieldData.lat, lng: startFieldData.lng },
-      destination: { lat: startFieldData.lat, lng: startFieldData.lng },
-      waypoints: validStops.map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
-      optimizeWaypoints: true,
-      travelMode: google.maps.TravelMode.DRIVING,
-      unitSystem: google.maps.UnitSystem.IMPERIAL,
-    };
-  } else {
-    // One-way: visit stops in order of actual driving time from the start
-    // (nearest first, farthest last) — not Google's shortest-total-route pick.
-    try{
-      const elements = await getDrivingDurationsFromStart(startFieldData, validStops);
-      const withDuration = validStops.map((s, idx) => {
-        const el = elements[idx];
-        const ok = el && el.status === 'OK';
-        return { stop: s, seconds: ok ? el.duration.value : Infinity };
-      });
-      withDuration.sort((a, b) => a.seconds - b.seconds);
-      sortedStopsForOneway = withDuration.map(w => w.stop);
-    }catch(e){
-      // Distance Matrix failed (quota, network, etc.) — fall back to straight-line distance.
-      sortedStopsForOneway = [...validStops].sort((a, b) =>
-        haversineMeters(startFieldData, a) - haversineMeters(startFieldData, b)
-      );
+  // One map stop per address; orders to the same address stay together.
+  const groups = groupBySpot(validStops);
+  const reps = groups.map(g => g.rep);
+  const firstGroup = fromOverview ? groups.find(g => g.members.includes(opts.firstStop)) : null;
+  const firstRep = firstGroup ? firstGroup.rep : null;
+
+  let orderedReps;   // reps in visiting order
+  let result;
+
+  if (!firstRep){
+    let request;
+    if (isRoundtrip){
+      request = {
+        origin: startPt, destination: startPt,
+        waypoints: reps.map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+        optimizeWaypoints: true,
+        travelMode: google.maps.TravelMode.DRIVING,
+        unitSystem: google.maps.UnitSystem.IMPERIAL,
+      };
+    } else {
+      // One-way: nearest first, farthest last, by actual driving time from the start.
+      orderedReps = await sortByDrivingTime(startFieldData, reps);
+      const last = orderedReps[orderedReps.length - 1];
+      request = {
+        origin: startPt, destination: { lat: last.lat, lng: last.lng },
+        waypoints: orderedReps.slice(0, -1).map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+        optimizeWaypoints: false,
+        travelMode: google.maps.TravelMode.DRIVING,
+        unitSystem: google.maps.UnitSystem.IMPERIAL,
+      };
     }
+    const r = await routeP(request);
+    if (r.status !== 'OK') return fail(r.status);
+    result = r.result;
+    if (isRoundtrip) orderedReps = result.routes[0].waypoint_order.map(i => reps[i]);
+  } else {
+    // The tapped delivery goes first; the rest are ordered from there.
+    const others = reps.filter(r => r !== firstRep);
+    let orderedOthers = others;
+    if (others.length > 0){
+      if (isRoundtrip){
+        const a = await routeP({
+          origin: { lat: firstRep.lat, lng: firstRep.lng }, destination: startPt,
+          waypoints: others.map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+          optimizeWaypoints: true,
+          travelMode: google.maps.TravelMode.DRIVING,
+          unitSystem: google.maps.UnitSystem.IMPERIAL,
+        });
+        if (a.status !== 'OK') return fail(a.status);
+        orderedOthers = a.result.routes[0].waypoint_order.map(i => others[i]);
+      } else {
+        orderedOthers = await sortByDrivingTime(firstRep, others);
+      }
+    }
+    orderedReps = [firstRep, ...orderedOthers];
 
-    const last = sortedStopsForOneway[sortedStopsForOneway.length - 1];
-    const middle = sortedStopsForOneway.slice(0, -1);
-    request = {
-      origin: { lat: startFieldData.lat, lng: startFieldData.lng },
-      destination: { lat: last.lat, lng: last.lng },
-      waypoints: middle.map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+    const last = orderedReps[orderedReps.length - 1];
+    const request = isRoundtrip ? {
+      origin: startPt, destination: startPt,
+      waypoints: orderedReps.map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+    } : {
+      origin: startPt, destination: { lat: last.lat, lng: last.lng },
+      waypoints: orderedReps.slice(0, -1).map(s => ({ location: { lat: s.lat, lng: s.lng }, stopover: true })),
+    };
+    const r = await routeP({
+      ...request,
       optimizeWaypoints: false,
       travelMode: google.maps.TravelMode.DRIVING,
       unitSystem: google.maps.UnitSystem.IMPERIAL,
-    };
+    });
+    if (r.status !== 'OK') return fail(r.status);
+    result = r.result;
   }
 
-  directionsService.route(request, (result, status) => {
-    buildBtn.disabled = false;
-    buildBtn.textContent = 'Optimize route';
+  done();
 
-    if (status !== 'OK'){
-      const el = document.getElementById('setup-error');
-      el.innerHTML = `<div class="error-banner">Couldn't calculate a route (${status}). Double-check that all addresses are valid and try again.</div>`;
-      return;
+  // Expand each map stop back into its orders (same address = back to back,
+  // zero drive time between them).
+  const route = result.routes[0];
+  const order = [];
+  const legs = [];
+  orderedReps.forEach((rep, k) => {
+    const g = groups.find(x => x.rep === rep);
+    let members = g.members;
+    if (opts.firstStop && members.includes(opts.firstStop)){
+      members = [opts.firstStop, ...members.filter(m => m !== opts.firstStop)];
     }
-
-    const route = result.routes[0];
-    const order = isRoundtrip
-      ? route.waypoint_order.map(i => validStops[i])
-      : sortedStopsForOneway;
-    const legs = route.legs.map(l => ({ duration: l.duration.value, distance: l.distance.value, distanceText: l.distance.text }));
-
-    state.start = startFieldData;
-    state.stops = validStops;
-    state.order = order;
-    state.legs = legs; // length = order.length + 1 (last leg returns to start), roundtrip only
-    state.currentIndex = 0;
-    state.arrivals = [];
-
-    directionsRenderer.setDirections(result);
-    renderRouteMarkers();
-    renderOverview();
-    showScreen('screen-overview');
+    const leg = route.legs[k];
+    members.forEach((m, j) => {
+      order.push(m);
+      legs.push(j === 0
+        ? { duration: leg.duration.value, distance: leg.distance.value, distanceText: leg.distance.text }
+        : { duration: 0, distance: 0, distanceText: '0 mi' });
+    });
   });
+  if (isRoundtrip){
+    const back = route.legs[orderedReps.length];
+    legs.push({ duration: back.duration.value, distance: back.distance.value, distanceText: back.distance.text });
+  }
+
+  state.start = startFieldData;
+  state.stops = validStops;
+  state.order = order;
+  state.legs = legs; // length = order.length (+1 return leg for round trip)
+  state.currentIndex = 0;
+  state.arrivals = [];
+  state.pickMode = false;
+
+  directionsRenderer.setDirections(result);
+  renderRouteMarkers();
+  renderOverview();
+  showScreen('screen-overview');
 }
 
 function makeNumberedPinContent(label, opts = {}){
@@ -2180,9 +2278,16 @@ function renderOverview(){
   `;
   tl.appendChild(startLi);
 
+  document.getElementById('ov-pick-hint').hidden = !state.pickMode;
+  document.getElementById('btn-change-first').textContent = state.pickMode ? 'Cancel' : 'Change delivery';
+
   state.order.forEach((stop, i) => {
     const arriveAt = new Date(now.getTime() + arrivalOffsets[i] * 1000);
     const li = document.createElement('li');
+    if (state.pickMode && i > 0){
+      li.className = 'pickable';
+      li.addEventListener('click', () => changeFirstDelivery(i));
+    }
     li.innerHTML = `
       <div class="rail">
         <div class="stem top"></div>
@@ -2217,6 +2322,20 @@ function renderOverview(){
     `;
     tl.appendChild(returnLi);
   }
+}
+
+function togglePickMode(){
+  if (state.order.length < 2){ showToast('Only one delivery — nothing to change.'); return; }
+  state.pickMode = !state.pickMode;
+  renderOverview();
+}
+
+// Make the tapped delivery the first one and rebuild the route from there.
+function changeFirstDelivery(index){
+  const stop = state.order[index];
+  if (!stop) return;
+  state.pickMode = false;
+  calculateRoute({ firstStop: stop });
 }
 
 /* ---------------- Active delivery flow ---------------- */
@@ -2281,7 +2400,8 @@ function renderActive(){
     destPoint = state.start;
   } else {
     const stop = state.order[i];
-    document.getElementById('stage-eyebrow').textContent = `Stop ${i+1} of ${n}`;
+    const here = i > 0 && sameSpot(state.order[i], state.order[i - 1]);
+    document.getElementById('stage-eyebrow').textContent = `Stop ${i+1} of ${n}` + (here ? ' · same address' : '');
     document.getElementById('stage-address').textContent = shortAddress(stop.address);
     document.getElementById('stage-drivetime').textContent = formatDuration(state.legs[i].duration);
 
@@ -2385,6 +2505,9 @@ function navigateToCurrentStop(){
 
   const dest = isReturnStage ? state.start : state.order[i];
 
+  // Another delivery at the address we're already at — no new navigation.
+  if (!isReturnStage && i > 0 && sameSpot(state.order[i], state.order[i - 1])) return;
+
   // Only the very first leg fixes an explicit origin (the shop address) —
   // the driver should be there when starting deliveries. Every leg after
   // that omits origin so Google Maps uses the device's live location,
@@ -2436,8 +2559,12 @@ function advanceStop(){
     // Call navigation first, as close to the user's tap as possible —
     // some mobile browsers block window.open() as a popup if too much
     // other work (re-rendering the map, list, etc.) runs before it.
-    navigateToCurrentStop();
+    const sameAddress = state.routeType === 'roundtrip' && state.currentIndex === n
+      ? false
+      : state.currentIndex > 0 && sameSpot(state.order[state.currentIndex], state.order[state.currentIndex - 1]);
+    navigateToCurrentStop(); // does nothing when the next delivery is at this same address
     renderActive();
+    if (sameAddress) showToast('Next delivery at the same address.');
   }
 }
 
