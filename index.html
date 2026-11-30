@@ -1711,22 +1711,23 @@ function smsNumber(phone){
   return digits;
 }
 
-function firstName(full){
-  const s = String(full || '').trim();
-  return s ? s.split(/\s+/)[0] : '';
+function lastName(full){
+  const parts = String(full || '').trim().split(/\s+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
 }
 
 function buildDeliveryText(order, arrivedAt, photoUrl){
   const time = formatClock(new Date(arrivedAt));
-  const hi = firstName(order.customerName) ? `Hi ${firstName(order.customerName)}, ` : 'Hi, ';
+  const last = lastName(order.customerName);
+  const hi = last ? `Dear Mr./Ms. ${last}, ` : 'Hello, ';
   const forWhom = order.recipientName ? ` for ${order.recipientName}` : '';
   const lines = [
     `${hi}your flowers${forWhom} were delivered at ${time}. 🌸`,
   ];
   if (photoUrl) lines.push(`Here's a photo: ${photoUrl}`);
-  lines.push(`If you were happy with them, a quick Google review means so much to our small family shop: ${REVIEW_URL}`);
+  lines.push(`If you were happy with them, please leave a review: ${REVIEW_URL}`);
   lines.push(`Thank you! – ${SHOP_NAME} ${SHOP_PHONE}`);
-  return lines.join('\n\n');
+  return lines.join('\n');
 }
 
 function smsHref(order, arrivedAt, photoUrl){
