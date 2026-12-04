@@ -1711,18 +1711,11 @@ function smsNumber(phone){
   return digits;
 }
 
-function lastName(full){
-  const parts = String(full || '').trim().split(/\s+/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : '';
-}
-
 function buildDeliveryText(order, arrivedAt, photoUrl){
   const time = formatClock(new Date(arrivedAt));
-  const last = lastName(order.customerName);
-  const hi = last ? `Dear Mr./Ms. ${last}, ` : 'Hello, ';
   const forWhom = order.recipientName ? ` for ${order.recipientName}` : '';
   const lines = [
-    `${hi}your flowers${forWhom} were delivered at ${time}. 🌸`,
+    `Your flowers${forWhom} were delivered at ${time}. 🌸`,
   ];
   if (photoUrl) lines.push(`Here's a photo: ${photoUrl}`);
   lines.push(`If you were happy with them, please leave a review: ${REVIEW_URL}`);
