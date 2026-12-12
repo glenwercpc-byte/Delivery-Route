@@ -1008,7 +1008,7 @@
       <div class="dt-question">Attach a photo of the arrangement?</div>
       <div class="confirm-row">
         <button class="btn-primary" id="dt-yes" type="button">📷 Yes</button>
-        <button class="btn-secondary" id="dt-no" type="button">No, send text</button>
+        <button class="btn-secondary" id="dt-no" type="button">Just Text Only</button>
       </div>
       <button class="btn-text" id="dt-skip" type="button" style="margin-top:8px;">Skip text · next stop</button>
     </div>
@@ -1697,7 +1697,7 @@ async function markDeliveredInSheet(order, at){
 }
 
 /* ---------------- Delivery text (after "Arrived") ---------------- */
-const dt = { stop: null, arrivedAt: null, photoUrl: null, busy: false };
+const dt = { stop: null, arrivedAt: null, photoUrl: null, busy: false, sendIndex: 0 };
 
 function isIOS(){
   return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
@@ -1713,19 +1713,28 @@ function smsNumber(phone){
 
 function buildDeliveryText(order, arrivedAt, photoUrl){
   const time = formatClock(new Date(arrivedAt));
-  const forWhom = order.recipientName ? ` for ${order.recipientName}` : '';
+  const where = order.recipientAddress ? ` to ${String(order.recipientAddress).trim()}` : '';
   const lines = [
-    `Your flowers${forWhom} were delivered at ${time}. 🌸`,
+    `Your flowers were delivered${where} at ${time}. 🌸`,
   ];
   if (photoUrl) lines.push(`Here's a photo: ${photoUrl}`);
-  lines.push(`If you were happy with them, please leave a review: ${REVIEW_URL}`);
-  lines.push(`Thank you! – ${SHOP_NAME} ${SHOP_PHONE}`);
+  lines.push(`Thank you! : ${REVIEW_URL}`);
   return lines.join('\n');
 }
 
-function smsHref(order, arrivedAt, photoUrl){
+// Everyone who gets the text — each gets their own message:
+// the sender (orderer) first, then the recipient.
+function smsTargets(order){
+  const list = [
+    { label: order.customerName || 'sender', num: smsNumber(order.customerPhone) },
+    { label: order.recipientName || 'recipient', num: smsNumber(order.recipientPhone) },
+  ].filter(t => t.num.replace(/\D/g, '').length >= 10);
+  const seen = new Set();
+  return list.filter(t => !seen.has(t.num) && seen.add(t.num));
+}
+
+function smsHref(order, arrivedAt, photoUrl, num){
   const body = encodeURIComponent(buildDeliveryText(order, arrivedAt, photoUrl));
-  const num = smsNumber(order.customerPhone);
   // iOS Messages reads "&body=", Android reads "?body=".
   return isIOS() ? `sms:${num}&body=${body}` : `sms:${num}?body=${body}`;
 }
@@ -1747,10 +1756,13 @@ function openDeliveryTextSheet(stop, arrivedAt){
   const o = stop.order;
   document.getElementById('dt-title').textContent =
     `Delivered${o.recipientName ? ' to ' + o.recipientName : ''}`;
-  const d10 = smsNumber(o.customerPhone).replace(/^\+1/, '');
-  const prettyPhone = d10.length === 10 ? `(${d10.slice(0,3)}) ${d10.slice(3,6)}-${d10.slice(6)}` : o.customerPhone;
+  const pretty = (n) => {
+    const d10 = n.replace(/^\+1/, '');
+    return d10.length === 10 ? `(${d10.slice(0,3)}) ${d10.slice(3,6)}-${d10.slice(6)}` : n;
+  };
   document.getElementById('dt-sub').textContent =
-    `Text ${o.customerName || 'the customer'} · ${prettyPhone}`;
+    'Text ' + smsTargets(o).map(t => `${t.label} ${pretty(t.num)}`).join(' · ');
+  dt.sendIndex = 0;
 
   dtShow('dt-step-ask', true);
   dtShow('dt-step-send', false);
@@ -1783,17 +1795,41 @@ function dtReadyToSend(statusText){
   dtShow('dt-retry', false);
   dtShow('dt-nophoto', false);
   dtShow('dt-next', false);
+  dtUpdateSendButton();
+}
+
+// "Text <name>" for whoever is next; plain "Open Messages" when there is only one.
+function dtUpdateSendButton(){
+  const targets = smsTargets(dt.stop.order);
+  const btn = document.getElementById('dt-open-sms');
+  btn.textContent = targets.length > 1
+    ? `💬 Text ${targets[dt.sendIndex % targets.length].label}`
+    : '💬 Open Messages';
 }
 
 function dtOpenMessages(){
   if (!dt.stop) return;
-  window.location.href = smsHref(dt.stop.order, dt.arrivedAt, dt.photoUrl);
+  const targets = smsTargets(dt.stop.order);
+  if (!targets.length) return;
+  const target = targets[dt.sendIndex % targets.length];
+  window.location.href = smsHref(dt.stop.order, dt.arrivedAt, dt.photoUrl, target.num);
   const arrival = state.arrivals.find(a => a.index === state.currentIndex);
   if (arrival) arrival.texted = true;
-  // When the driver comes back to the app, the next step is waiting.
-  document.getElementById('dt-status').textContent = nextIsSameSpot() ? 'Sent? Tap Next delivery here to continue.' : 'Sent? Tap Next stop to continue.';
+
+  dt.sendIndex += 1;
+  const st = document.getElementById('dt-status');
+  const nextHere = nextIsSameSpot();
+  const btn = document.getElementById('dt-open-sms');
+  if (dt.sendIndex < targets.length){
+    // Another person still to text — each gets their own message.
+    st.textContent = `Sent to ${target.label}? Now text ${targets[dt.sendIndex].label}.`;
+    btn.textContent = `💬 Text ${targets[dt.sendIndex].label}`;
+  } else {
+    st.textContent = nextHere ? 'Sent? Tap Next delivery here to continue.' : 'Sent? Tap Next stop to continue.';
+    dt.sendIndex = 0; // tapping again re-opens from the first person
+    btn.textContent = targets.length > 1 ? `💬 Text ${targets[0].label} again` : '💬 Open Messages again';
+  }
   dtShow('dt-open-sms', true);
-  document.getElementById('dt-open-sms').textContent = '💬 Open Messages again';
   dtShow('dt-next', true);
 }
 
@@ -2534,7 +2570,7 @@ function onArrived(){
   const stop = isReturnStage ? null : state.order[i];
   // Write "Delivered : hh:mm AM/PM" into the order sheet → the order app's alert clears itself.
   if (stop && stop.order) markDeliveredInSheet(stop.order, now);
-  if (stop && stop.order && smsNumber(stop.order.customerPhone).length >= 10){
+  if (stop && stop.order && smsTargets(stop.order).length > 0){
     openDeliveryTextSheet(stop, now);
     return;
   }
