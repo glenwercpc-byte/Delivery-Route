@@ -304,6 +304,10 @@
     grid-template-columns:1fr 1fr;
     gap:10px;
   }
+  .send-text-row{display:flex; align-items:center; gap:12px; cursor:pointer;}
+  .send-text-row input{width:22px; height:22px; accent-color:var(--bloom-dark); flex:none;}
+  .send-text-row .t{font-weight:700; font-size:15px; display:block;}
+  .send-text-row .d{font-size:12px; color:var(--ink-soft); display:block; margin-top:2px; line-height:1.4;}
   .route-opt{
     border:1.5px solid var(--border);
     border-radius:var(--r-md);
@@ -874,6 +878,16 @@
             <span class="desc">Finish at the last delivery stop</span>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <label class="send-text-row" for="chk-send-text">
+          <input type="checkbox" id="chk-send-text" checked>
+          <span>
+            <span class="t">Send Text</span>
+            <span class="d">After each delivery, text the sender and the receiver. Unchecked: Arrived goes straight to the next address.</span>
+          </span>
+        </label>
       </div>
 
       <div id="setup-error"></div>
@@ -1726,11 +1740,25 @@ function buildDeliveryText(order, arrivedAt, photoUrl){
 // the sender (orderer) first, then the recipient.
 function smsTargets(order){
   const list = [
-    { label: order.customerName || 'sender', num: smsNumber(order.customerPhone) },
-    { label: order.recipientName || 'recipient', num: smsNumber(order.recipientPhone) },
+    { role: 'Sender', label: order.customerName || 'Sender', num: smsNumber(order.customerPhone) },
+    { role: 'Receiver', label: order.recipientName || 'Receiver', num: smsNumber(order.recipientPhone) },
   ].filter(t => t.num.replace(/\D/g, '').length >= 10);
   const seen = new Set();
   return list.filter(t => !seen.has(t.num) && seen.add(t.num));
+}
+
+const SEND_TEXT_STORAGE = 'blossomRoute.sendText';
+function sendTextEnabled(){
+  const el = document.getElementById('chk-send-text');
+  return !el || el.checked;
+}
+function initSendTextCheckbox(){
+  const el = document.getElementById('chk-send-text');
+  if (!el) return;
+  try{ if (localStorage.getItem(SEND_TEXT_STORAGE) === 'off') el.checked = false; }catch(e){}
+  el.addEventListener('change', () => {
+    try{ localStorage.setItem(SEND_TEXT_STORAGE, el.checked ? 'on' : 'off'); }catch(e){}
+  });
 }
 
 function smsHref(order, arrivedAt, photoUrl, num){
@@ -1761,7 +1789,7 @@ function openDeliveryTextSheet(stop, arrivedAt){
     return d10.length === 10 ? `(${d10.slice(0,3)}) ${d10.slice(3,6)}-${d10.slice(6)}` : n;
   };
   document.getElementById('dt-sub').textContent =
-    'Text ' + smsTargets(o).map(t => `${t.label} ${pretty(t.num)}`).join(' · ');
+    'Text ' + smsTargets(o).map(t => `${t.role}: ${t.label} ${pretty(t.num)}`).join(' · ');
   dt.sendIndex = 0;
 
   dtShow('dt-step-ask', true);
@@ -1802,9 +1830,7 @@ function dtReadyToSend(statusText){
 function dtUpdateSendButton(){
   const targets = smsTargets(dt.stop.order);
   const btn = document.getElementById('dt-open-sms');
-  btn.textContent = targets.length > 1
-    ? `💬 Text ${targets[dt.sendIndex % targets.length].label}`
-    : '💬 Open Messages';
+  btn.textContent = `💬 Text to ${targets[dt.sendIndex % targets.length].role}`;
 }
 
 function dtOpenMessages(){
@@ -1822,12 +1848,12 @@ function dtOpenMessages(){
   const btn = document.getElementById('dt-open-sms');
   if (dt.sendIndex < targets.length){
     // Another person still to text — each gets their own message.
-    st.textContent = `Sent to ${target.label}? Now text ${targets[dt.sendIndex].label}.`;
-    btn.textContent = `💬 Text ${targets[dt.sendIndex].label}`;
+    st.textContent = `Sent to the ${target.role.toLowerCase()}? Now text the ${targets[dt.sendIndex].role.toLowerCase()}.`;
+    btn.textContent = `💬 Text to ${targets[dt.sendIndex].role}`;
   } else {
     st.textContent = nextHere ? 'Sent? Tap Next delivery here to continue.' : 'Sent? Tap Next stop to continue.';
     dt.sendIndex = 0; // tapping again re-opens from the first person
-    btn.textContent = targets.length > 1 ? `💬 Text ${targets[0].label} again` : '💬 Open Messages again';
+    btn.textContent = `💬 Text to ${targets[0].role} again`;
   }
   dtShow('dt-open-sms', true);
   dtShow('dt-next', true);
@@ -1929,6 +1955,7 @@ function wireDeliveryTextEvents(){
 }
 
 function wireStaticEvents(){
+  initSendTextCheckbox();
   document.getElementById('btn-add-stop').addEventListener('click', () => addStopRow());
   document.getElementById('load-orders-date').value = localDateStr(new Date());
   document.getElementById('btn-load-orders').addEventListener('click', loadOrdersForDate);
@@ -2570,7 +2597,7 @@ function onArrived(){
   const stop = isReturnStage ? null : state.order[i];
   // Write "Delivered : hh:mm AM/PM" into the order sheet → the order app's alert clears itself.
   if (stop && stop.order) markDeliveredInSheet(stop.order, now);
-  if (stop && stop.order && smsTargets(stop.order).length > 0){
+  if (sendTextEnabled() && stop && stop.order && smsTargets(stop.order).length > 0){
     openDeliveryTextSheet(stop, now);
     return;
   }
